@@ -1,6 +1,5 @@
-const CACHE_NAME = "wedding-funds-v1";
+const CACHE_NAME = "wedding-funds-v2";
 const ASSETS_TO_CACHE = [
-  "/",
   "/manifest.json",
   "/icon-192.png",
   "/icon-512.png",
@@ -34,39 +33,39 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
-  // If it's an API call, try network first, fallback to cache
+  // Never intercept or cache API calls so live DB health & ledger data stay fresh
   if (url.pathname.startsWith("/api/")) {
+    return;
+  }
+
+  // Network-first for HTML page navigation so app updates appear immediately
+  if (event.request.mode === "navigate") {
     event.respondWith(
       fetch(event.request)
-        .then((response) => {
-          if (event.request.method === "GET" && response.status === 200) {
-            const clone = response.clone();
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
-          return response;
+          return networkResponse;
         })
-        .catch(() => {
-          return caches.match(event.request);
-        })
+        .catch(() => caches.match(event.request).then((res) => res || caches.match("/")))
     );
     return;
   }
 
-  // For static assets and pages: Stale-while-revalidate / cache first with network fallback
+  // Stale-while-revalidate for static assets
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
-      const fetchPromise = fetch(event.request).then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
-          const clone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        }
-        return networkResponse;
-      }).catch(() => {
-        // Return offline page or cached root if navigation
-        if (event.request.mode === "navigate") {
-          return caches.match("/");
-        }
-      });
+      const fetchPromise = fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type === "basic") {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return networkResponse;
+        })
+        .catch(() => cachedResponse);
       return cachedResponse || fetchPromise;
     })
   );

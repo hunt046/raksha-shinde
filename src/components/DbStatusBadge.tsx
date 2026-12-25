@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Database, CheckCircle2, AlertCircle, RefreshCw, X, Server } from "lucide-react";
 
 interface HealthData {
@@ -17,34 +17,91 @@ interface HealthData {
   error?: string;
 }
 
+async function fetchHealthStatus(): Promise<HealthData> {
+  const res = await fetch(`/api/health?t=${Date.now()}`, { cache: "no-store" });
+  const rawText = await res.text();
+
+  let parsed: HealthData | null = null;
+  try {
+    parsed = JSON.parse(rawText) as HealthData;
+  } catch {
+    parsed = null;
+  }
+
+  if (parsed && typeof parsed.connected === "boolean") {
+    return parsed;
+  }
+
+  const snippet = rawText.trim().slice(0, 120);
+  return {
+    status: "error",
+    connected: false,
+    error: `HTTP ${res.status}${snippet ? `: ${snippet}` : ""}`,
+  };
+}
+
 export function DbStatusBadge() {
   const [health, setHealth] = useState<HealthData | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const checkHealth = async () => {
+  const checkHealth = useCallback(async (allowRetry = true) => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/health?t=${Date.now()}`, { cache: "no-store" });
-      const data = await res.json();
+      const data = await fetchHealthStatus();
       setHealth(data);
-    } catch {
+      if (!data.connected && allowRetry) {
+        retryTimeoutRef.current = setTimeout(async () => {
+          try {
+            const retried = await fetchHealthStatus();
+            setHealth(retried);
+          } catch (retryErr) {
+            setHealth({
+              status: "error",
+              connected: false,
+              error: retryErr instanceof Error ? retryErr.message : "Server unreachable",
+            });
+          }
+        }, 1500);
+      }
+    } catch (err) {
       setHealth({
         status: "error",
         connected: false,
-        error: "Server unreachable",
+        error: err instanceof Error ? err.message : "Server unreachable",
       });
+      if (allowRetry) {
+        retryTimeoutRef.current = setTimeout(async () => {
+          try {
+            const retried = await fetchHealthStatus();
+            setHealth(retried);
+          } catch {
+            // Keep initial error
+          }
+        }, 1500);
+      }
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    checkHealth();
+    let active = true;
+    const initialTimer = setTimeout(() => {
+      if (active) void checkHealth();
+    }, 0);
     // Check every 60 seconds
-    const interval = setInterval(checkHealth, 60000);
-    return () => clearInterval(interval);
-  }, []);
+    const interval = setInterval(() => {
+      if (active) void checkHealth();
+    }, 60000);
+    return () => {
+      active = false;
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      if (retryTimeoutRef.current) clearTimeout(retryTimeoutRef.current);
+    };
+  }, [checkHealth]);
 
   const isConnected = health?.connected === true;
 
@@ -124,11 +181,11 @@ export function DbStatusBadge() {
                 ) : (
                   <AlertCircle className="w-6 h-6 text-rose-600 shrink-0" />
                 )}
-                <div>
+                <div className="min-w-0">
                   <p className="text-xs font-black uppercase tracking-wide">
                     {isConnected ? "Connection Active & Verified" : "Connection Failed"}
                   </p>
-                  <p className="text-xs mt-0.5">
+                  <p className="text-xs mt-0.5 break-words">
                     {isConnected
                       ? `Successfully connected to cluster with latency: ${health?.latency || "fast"}`
                       : health?.error || "Unable to reach database"}
@@ -167,7 +224,7 @@ export function DbStatusBadge() {
               {/* Refresh Button */}
               <button
                 type="button"
-                onClick={checkHealth}
+                onClick={() => checkHealth()}
                 disabled={loading}
                 className="w-full py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
               >

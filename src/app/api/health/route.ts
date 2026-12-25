@@ -1,14 +1,39 @@
 import { NextResponse } from "next/server";
-import { getDb } from "@/lib/mongodb";
+import { getDb, resetMongoClient } from "@/lib/mongodb";
+
+async function checkDatabase() {
+  const db = await getDb();
+  const pingResult = await db.command({ ping: 1 });
+  if (pingResult?.ok !== 1) {
+    throw new Error("MongoDB ping returned non-ok status");
+  }
+
+  const [collections, peopleCount, eventsCount, transCount] = await Promise.all([
+    db.listCollections().toArray(),
+    db.collection("people").countDocuments(),
+    db.collection("events").countDocuments(),
+    db.collection("transactions").countDocuments(),
+  ]);
+
+  return {
+    pingResult,
+    collectionNames: collections.map((c) => c.name),
+    peopleCount,
+    eventsCount,
+    transCount,
+  };
+}
 
 export async function GET(request: Request) {
-  const _url = new URL(request.url);
+  void request.url;
   const start = Date.now();
 
   if (!process.env.MONGODB_URI) {
     return NextResponse.json(
       {
+        status: "error",
         connected: false,
+        database: "raksha_wedding",
         error: "MONGODB_URI is not set in environment variables.",
         timestamp: new Date().toISOString(),
       },
@@ -20,33 +45,29 @@ export async function GET(request: Request) {
   }
 
   try {
-    const db = await getDb();
-    // Run ping command against MongoDB
-    const pingResult = await db.command({ ping: 1 });
+    let result;
+    try {
+      result = await checkDatabase();
+    } catch {
+      // Retry once after resetting stale connection pool (e.g. cold-start or frozen topology)
+      resetMongoClient();
+      result = await checkDatabase();
+    }
+
     const latencyMs = Date.now() - start;
-
-    const collections = await db.listCollections().toArray();
-    const collectionNames = collections.map((c) => c.name);
-
-    // Get document counts
-    const [peopleCount, eventsCount, transCount] = await Promise.all([
-      db.collection("people").countDocuments(),
-      db.collection("events").countDocuments(),
-      db.collection("transactions").countDocuments(),
-    ]);
 
     return NextResponse.json(
       {
         status: "ok",
         connected: true,
         database: "raksha_wedding",
-        ping: pingResult.ok === 1 ? "pong" : "unknown",
+        ping: result.pingResult.ok === 1 ? "pong" : "unknown",
         latency: `${latencyMs}ms`,
-        collections: collectionNames,
+        collections: result.collectionNames,
         counts: {
-          people: peopleCount,
-          events: eventsCount,
-          transactions: transCount,
+          people: result.peopleCount,
+          events: result.eventsCount,
+          transactions: result.transCount,
         },
         timestamp: new Date().toISOString(),
       },
